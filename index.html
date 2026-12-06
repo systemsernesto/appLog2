@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Registro de Campo - Offline</title>
+
+  <!-- Configuração PWA Android / Chrome -->
+  <link rel="manifest" href="./manifest.json">
+  <meta name="theme-color" content="#075e54">
+
+  <!-- Configuração PWA iOS / Safari -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Fotos Campo">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://w3.org' viewBox='0 0 512 512'><rect width='512' height='512' fill='%23075e54'/><text x='50%' y='54%' font-size='260' text-anchor='middle' dominant-baseline='middle'>📷</text></svg>">
+
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; padding: 16px; background: #e9ecef; color: #1c1e21; }
+    .container { max-width: 500px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 14px; box-shadow: 0 2px 10px rgba(0,0,0,0.08); }
+    
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    h2 { margin: 0; font-size: 1.25rem; color: #075e54; }
+    
+    .badge { font-size: 0.75rem; font-weight: 600; padding: 4px 10px; border-radius: 12px; }
+    .badge-online { background: #d1e7dd; color: #0f5132; }
+    .badge-offline { background: #fff3cd; color: #664d03; }
+
+    .btn {
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+      width: 100%; padding: 14px; border: none; border-radius: 10px;
+      font-size: 1rem; font-weight: 600; cursor: pointer; transition: opacity 0.2s;
+    }
+    .btn:active { opacity: 0.85; }
+    .btn-camera { background: #128c7e; color: #fff; margin-bottom: 16px; }
+    .btn-whatsapp { background: #25d366; color: #fff; margin-top: 20px; font-size: 1.05rem; }
+    .btn-whatsapp:disabled { background: #a5d6a7; cursor: not-allowed; }
+    .btn-limpar { background: #f8d7da; color: #842029; margin-top: 10px; font-size: 0.85rem; padding: 10px; }
+
+    #inputCamera { display: none; }
+
+    .lista-fotos { display: flex; flex-direction: column; gap: 12px; }
+    .card-foto {
+      display: flex; gap: 12px; align-items: center;
+      background: #f8f9fa; padding: 10px; border-radius: 10px; border: 1px solid #dee2e6;
+    }
+    .card-foto img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; flex-shrink: 0; }
+    .card-info { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+    .card-info input { width: 100%; padding: 8px 10px; border: 1px solid #ced4da; border-radius: 6px; font-size: 0.95rem; }
+    .btn-remover { align-self: flex-start; background: none; border: none; color: #dc3545; font-size: 0.85rem; padding: 0; text-decoration: underline; }
+    
+    .aviso { font-size: 0.8rem; color: #6c757d; text-align: center; margin-top: 12px; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <div class="header">
+    <h2>Registro Fotográfico</h2>
+    <span id="statusRede" class="badge badge-online">Verificando...</span>
+  </div>
+
+  <input type="file" id="inputCamera" accept="image/*" capture="environment" multiple>
+  
+  <button type="button" class="btn btn-camera" onclick="document.getElementById('inputCamera').click()">
+    📷 Tirar / Adicionar Foto
+  </button>
+
+  <div id="listaFotos" class="lista-fotos"></div>
+
+  <button type="button" id="btnEnviar" class="btn btn-whatsapp" onclick="compartilharNativo()" disabled>
+    📲 Enviar no WhatsApp
+  </button>
+
+  <button type="button" id="btnLimpar" class="btn btn-limpar" onclick="limparTudo()" style="display:none;">
+    🗑️ Limpar Lote Atual
+  </button>
+
+  <p class="aviso" id="statusAviso">Nenhuma foto salva no aparelho.</p>
+</div>
+
+<script>
+  // 1. Registra o Service Worker para funcionar 100% offline
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js')
+        .catch(err => console.warn('Falha ao registrar Service Worker:', err));
+    });
+  }
+
+  // 2. Monitora status Online / Offline em tempo real
+  function atualizarStatusRede() {
+    const badge = document.getElementById('statusRede');
+    if (navigator.onLine) {
+      badge.textContent = '● Online';
+      badge.className = 'badge badge-online';
+    } else {
+      badge.textContent = '● Modo Offline';
+      badge.className = 'badge badge-offline';
+    }
+  }
+  window.addEventListener('online', atualizarStatusRede);
+  window.addEventListener('offline', atualizarStatusRede);
+
+  // 3. Banco de Dados Local (IndexedDB)
+  const DB_NAME = 'FotosOfflinePWA';
+  const STORE_NAME = 'fotos';
+  let db;
+  let itens = [];
+
+  function iniciarDB() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(DB_NAME, 1);
+      request.onupgradeneeded = (e) => {
+        db = e.target.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        }
+      };
+      request.onsuccess = (e) => { db = e.target.result; resolve(db); };
+      request.onerror = (e) => reject(e.target.error);
+    });
+  }
+
+  function salvarNoDB(item) {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).put(item);
+  }
+
+  function removerDoDB(id) {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).delete(id);
+  }
+
+  function carregarDoDB() {
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+    });
+  }
+
+  window.addEventListener('DOMContentLoaded', async () => {
+    atualizarStatusRede();
+    await iniciarDB();
+    itens = await carregarDoDB();
+    renderizarLista();
+  });
+
+  // 4. Captura e manipulação das fotos
+  document.getElementById('inputCamera').addEventListener('change', (event) => {
+    const arquivos = Array.from(event.target.files);
+    
+    arquivos.forEach((file) => {
+      const numeroItem = itens.length + 1;
+      const novoItem = {
+        id: Date.now() + Math.floor(Math.random() * 10000),
+        file: file,
+        nome: `Item ${numeroItem}`
+      };
+      itens.push(novoItem);
+      salvarNoDB(novoItem);
+    });
+
+    event.target.value = '';
+    renderizarLista();
+  });
+
+  function atualizarNome(id, novoNome) {
+    const item = itens.find(i => i.id === id);
+    if (item) {
+      item.nome = novoNome;
+      salvarNoDB(item);
+    }
+  }
+
+  function removerItem(id) {
+    itens = itens.filter(i => i.id !== id);
+    removerDoDB(id);
+    renderizarLista();
+  }
+
+  function limparTudo() {
+    if (!confirm('Apagar todas as fotos salvas neste lote?')) return;
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).clear();
+    itens = [];
+    renderizarLista();
+  }
+
+  function renderizarLista() {
+    const listaFotos = document.getElementById('listaFotos');
+    const btnEnviar = document.getElementById('btnEnviar');
+    const btnLimpar = document.getElementById('btnLimpar');
+    const statusAviso = document.getElementById('statusAviso');
+
+    listaFotos.innerHTML = '';
+
+    itens.forEach((item, index) => {
+      const urlPreview = URL.createObjectURL(item.file);
+      const card = document.createElement('div');
+      card.className = 'card-foto';
+      card.innerHTML = `
+        <img src="${urlPreview}" alt="Foto ${index + 1}">
+        <div class="card-info">
+          <label style="font-size: 0.8rem; color: #555;">Nome / Descrição da Foto ${index + 1}:</label>
+          <input type="text" value="${item.nome}" oninput="atualizarNome(${item.id}, this.value)">
+          <button type="button" class="btn-remover" onclick="removerItem(${item.id})">Remover foto</button>
+        </div>
+      `;
+      listaFotos.appendChild(card);
+    });
+
+    btnEnviar.disabled = itens.length === 0;
+    btnLimpar.style.display = itens.length > 0 ? 'flex' : 'none';
+    statusAviso.textContent = itens.length > 0 
+      ? `${itens.length} foto(s) salva(s) offline no aparelho.` 
+      : 'Nenhuma foto salva no aparelho.';
+  }
+
+  // 5. Compartilhamento Nativo (Android / iOS)
+  async function compartilharNativo() {
+    if (itens.length === 0) return;
+
+    let textoMensagem = "*Relatório Fotográfico:*\n\n";
+    const arquivosParaEnvio = [];
+
+    itens.forEach((item, idx) => {
+      const nomeLimpo = item.nome.trim() || `Foto ${idx + 1}`;
+      textoMensagem += `${idx + 1}. ${nomeLimpo}\n`;
+
+      const extensao = item.file.name.split('.').pop() || 'jpg';
+      const nomeArquivoSanitizado = nomeLimpo.replace(/[^a-zA-Z0-9À-ÿ _-]/g, '') + `.${extensao}`;
+      
+      arquivosParaEnvio.push(new File([item.file], nomeArquivoSanitizado, {
+        type: item.file.type,
+        lastModified: item.file.lastModified
+      }));
+    });
+
+    // Copia para área de transferência como garantia no iOS
+    try { await navigator.clipboard.writeText(textoMensagem); } catch (e) {}
+
+    if (navigator.canShare && navigator.canShare({ files: arquivosParaEnvio })) {
+      try {
+        await navigator.share({
+          files: arquivosParaEnvio,
+          title: 'Relatório de Fotos',
+          text: textoMensagem
+        });
+      } catch (err) {
+        if (err.name !== 'AbortError') alert('Erro ao compartilhar: ' + err.message);
+      }
+    } else {
+      alert('O compartilhamento nativo de arquivos requer que o app esteja aberto via HTTPS ou instalado na tela inicial.');
+    }
+  }
+</script>
+</body>
+</html>
+
